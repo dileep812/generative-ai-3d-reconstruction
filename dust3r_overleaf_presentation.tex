@@ -1,0 +1,129 @@
+\documentclass[aspectratio=169]{beamer}
+
+\usetheme{Madrid}
+\usecolortheme{default}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+
+%---------------------------------------------------------
+% DUSt3R: Generative AI-Based 3D Reconstruction
+%---------------------------------------------------------
+
+
+
+\title{Generative AI Based 3D Reconstruction}
+\author{Yarramneni Dileep \\ Roll No: S20230010267 \\ Email: dileep.y23@iiits.in \\ Work Type ID: BTP}
+\date{April 2026}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Project Motivation}
+  \begin{itemize}
+    \item 3D reconstruction from images is crucial for AR/VR, robotics, and digital twins.
+    \item Traditional methods struggle with occlusions, textureless regions, and require manual tuning.
+    \item DUSt3R leverages deep learning to automate and improve 3D scene reconstruction.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{What is DUSt3R?}
+  \begin{itemize}
+    \item \textbf{DUSt3R}: Deep Unsupervised Stereo Transformer for 3D reconstruction.
+    \item Transformer-based model for dense stereo matching and geometry estimation.
+    \item Processes pairs of images to estimate depth and reconstruct 3D geometry.
+    \item Robust to challenging conditions and generalizes well to various datasets.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Key Features}
+  \begin{itemize}
+    \item End-to-end deep learning pipeline for multi-view 3D reconstruction.
+    \item Handles occlusions, low-texture, and wide-baseline images.
+    \item Interactive Gradio UI for easy experimentation.
+    \item Optional generative AI-based filtering for input image quality.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Workflow}
+  \begin{enumerate}
+    \item Upload 6--20 overlapping images of a scene.
+    \item (Optional) Enable generative AI-based filter for best input selection.
+    \item Click \textbf{High Quality Preset} for optimal settings.
+    \item Run DUSt3R to reconstruct depth and 3D geometry.
+    \item Visualize and export results (GLB, depth, confidence).
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{DUSt3R Model Pipeline}
+  \begin{figure}
+    \centering
+    \includegraphics[width=0.8\textwidth]{assets/pipeline1.jpg}
+    \caption{DUSt3R pipeline: Input images $\rightarrow$ Depth estimation $\rightarrow$ 3D reconstruction.}
+  \end{figure}
+\end{frame}
+
+\begin{frame}{Generative AI-Based Filtering}
+  \begin{itemize}
+    \item Generative AI (optional) scores and filters input images for quality.
+    \item Keeps top-N best images for DUSt3R inference.
+    \item Reduces weak/noisy frames and improves output consistency.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Results: Input Example}
+  \begin{figure}
+    \centering
+    \includegraphics[width=0.45\textwidth]{assets/demo.jpg}
+    \includegraphics[width=0.45\textwidth]{assets/dust3r.jpg}
+    \caption{Sample input images for 3D reconstruction.}
+  \end{figure}
+\end{frame}
+
+\begin{frame}{Results: 3D Reconstruction}
+  \begin{figure}
+    \centering
+    \includegraphics[width=0.7\textwidth]{assets/matching.jpg}
+    \caption{DUSt3R 3D reconstruction result.}
+  \end{figure}
+\end{frame}
+
+\begin{frame}{Performance and Limitations}
+  \begin{itemize}
+    \item GPU memory limits batch size and model resolution.
+    \item First run may be slow due to model download.
+    \item Quality depends on input overlap and image diversity.
+    \item Automatic fallback to smaller model if out-of-memory.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Future Work}
+  \begin{itemize}
+    \item Add more robust quality metrics and reporting.
+    \item Expand dataset support and input formats.
+    \item Optimize for faster inference and lower memory.
+    \item Enhance UI for easier user experience.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Conclusion}
+  \begin{itemize}
+    \item DUSt3R enables accurate, interactive 3D reconstruction from images.
+    \item Combines deep learning, transformer models, and optional generative AI-based filtering.
+    \item Open-source and extensible for research and applications.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Thank You}
+  \centering
+  Questions?\\[0.4cm]
+  \small
+  Project repo: DUSt3R workspace
+\end{frame}
+
+\end{document}

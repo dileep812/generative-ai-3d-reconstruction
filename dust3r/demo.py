@@ -10,12 +10,18 @@ import builtins
 import datetime
 import gradio
 import os
+import io
+import json
+import base64
+import mimetypes
 import torch
 import numpy as np
 import functools
 import trimesh
 import copy
+import urllib.request
 from scipy.spatial.transform import Rotation
+from PIL import Image
 
 from dust3r.inference import inference
 from dust3r.image_pairs import make_pairs
@@ -45,9 +51,95 @@ def get_args_parser():
                                          "DUSt3R_ViTLarge_BaseDecoder_224_linear"])
     parser.add_argument("--device", type=str, default='cuda', help="pytorch device")
     parser.add_argument("--tmp_dir", type=str, default=None, help="value for tempfile.tempdir")
+    parser.add_argument("--gemini_api_key", type=str, default=None,
+                        help="optional Gemini API key, falls back to GEMINI_API_KEY env var")
+    parser.add_argument("--gemini_model", type=str, default="gemini-1.5-flash",
+                        help="Gemini model name used for optional image filtering")
     parser.add_argument("--silent", action='store_true', default=False,
                         help="silence logs")
     return parser
+
+
+def _read_image_for_gemini(path, max_side=1024):
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        w, h = im.size
+        scale = min(1.0, float(max_side) / float(max(w, h)))
+        if scale < 1.0:
+            im = im.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=90)
+        mime = mimetypes.guess_type(path)[0] or "image/jpeg"
+        if not mime.startswith("image/"):
+            mime = "image/jpeg"
+        return mime, base64.b64encode(buf.getvalue()).decode("utf-8")
+
+
+def _gemini_score_image(path, api_key, model_name):
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+    mime, image_b64 = _read_image_for_gemini(path)
+    prompt = (
+        "You are selecting images for multi-view 3D reconstruction. "
+        "Score this single image from 0 to 100 for reconstruction suitability, prioritizing: "
+        "sharpness, rich texture, good exposure, and likely overlap potential with nearby views. "
+        "Return strict JSON only: {\"score\": <number>, \"reason\": \"<short reason>\"}."
+    )
+    payload = {
+        "contents": [{
+            "parts": [
+                {"text": prompt},
+                {"inline_data": {"mime_type": mime, "data": image_b64}}
+            ]
+        }],
+        "generationConfig": {
+            "temperature": 0,
+            "response_mime_type": "application/json"
+        }
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    parts = []
+    for cand in data.get("candidates", []):
+        content = cand.get("content", {})
+        for p in content.get("parts", []):
+            if "text" in p:
+                parts.append(p["text"])
+    text = "\n".join(parts).strip()
+    if not text:
+        return 0.0, "no-model-output"
+    try:
+        parsed = json.loads(text)
+        score = float(parsed.get("score", 0))
+        reason = str(parsed.get("reason", ""))
+    except Exception:
+        score = 0.0
+        reason = "invalid-json"
+    score = max(0.0, min(100.0, score))
+    return score, reason
+
+
+def _select_images_with_gemini(filelist, api_key, model_name, keep_count, silent=False):
+    scored = []
+    for p in filelist:
+        try:
+            score, reason = _gemini_score_image(p, api_key, model_name)
+            scored.append((p, score, reason))
+        except Exception as e:
+            scored.append((p, -1.0, f"error:{type(e).__name__}"))
+    scored.sort(key=lambda x: x[1], reverse=True)
+    keep_count = max(2, min(int(keep_count), len(scored)))
+    selected = [p for p, _, _ in scored[:keep_count]]
+    if not silent:
+        print(f"Gemini filtering enabled: keeping {len(selected)}/{len(filelist)} images")
+        for p, s, r in scored[:keep_count]:
+            print(f"  KEEP score={s:5.1f} path={os.path.basename(p)} reason={r}")
+    return selected
 
 
 def set_print_with_timestamp(time_format="%Y-%m-%d %H:%M:%S"):
@@ -134,16 +226,27 @@ def get_3D_model_from_scene(outdir, silent, scene, min_conf_thr=3, as_pointcloud
 
 def get_reconstructed_scene(outdir, model, device, silent, image_size, filelist, schedule, niter, min_conf_thr,
                             as_pointcloud, mask_sky, clean_depth, transparent_cams, cam_size,
-                            scenegraph_type, winsize, refid):
+                            scenegraph_type, winsize, refid,
+                            use_gemini_filter, gemini_keep_count, gemini_api_key, gemini_model):
     """
     from a list of images, run dust3r inference, global aligner.
     then run get_3D_model_from_scene
     """
+    if filelist is None or len(filelist) == 0:
+        raise ValueError("Please upload at least one image")
+
     try:
         square_ok = model.square_ok
     except Exception as e:
         square_ok = False
-    imgs = load_images(filelist, size=image_size, verbose=not silent, patch_size=model.patch_size, square_ok=square_ok)
+
+    selected_files = filelist
+    if use_gemini_filter and len(filelist) > 2 and gemini_api_key:
+        selected_files = _select_images_with_gemini(filelist, gemini_api_key, gemini_model,
+                                                    gemini_keep_count, silent=silent)
+
+    imgs = load_images(selected_files, size=image_size, verbose=not silent,
+                       patch_size=model.patch_size, square_ok=square_ok)
     if len(imgs) == 1:
         imgs = [imgs[0], copy.deepcopy(imgs[0])]
         imgs[1]['idx'] = 1
@@ -207,7 +310,14 @@ def set_scenegraph_options(inputfiles, winsize, refid, scenegraph_type):
     return winsize, refid
 
 
-def main_demo(tmpdirname, model, device, image_size, server_name, server_port, silent=False):
+def apply_high_quality_preset(gemini_available):
+    use_filter = bool(gemini_available)
+    # Preset favors stronger global optimization and denser usable points.
+    return 'cosine', 2200, 2.5, use_filter, 16
+
+
+def main_demo(tmpdirname, model, device, image_size, server_name, server_port,
+              gemini_api_key=None, gemini_model="gemini-1.5-flash", silent=False):
     recon_fun = functools.partial(get_reconstructed_scene, tmpdirname, model, device, silent, image_size)
     model_from_scene_fun = functools.partial(get_3D_model_from_scene, tmpdirname, silent)
     with gradio.Blocks(css=""".gradio-container {margin: 0 !important; min-width: 100%};""", title="DUSt3R Demo") as demo:
@@ -218,8 +328,8 @@ def main_demo(tmpdirname, model, device, image_size, server_name, server_port, s
             inputfiles = gradio.File(file_count="multiple")
             with gradio.Row():
                 schedule = gradio.Dropdown(["linear", "cosine"],
-                                           value='linear', label="schedule", info="For global alignment!")
-                niter = gradio.Number(value=300, precision=0, minimum=0, maximum=5000,
+                                           value='cosine', label="schedule", info="For global alignment!")
+                niter = gradio.Number(value=1200, precision=0, minimum=0, maximum=5000,
                                       label="num_iterations", info="For global alignment!")
                 scenegraph_type = gradio.Dropdown([("complete: all possible image pairs", "complete"),
                                                    ("swin: sliding window", "swin"),
@@ -231,13 +341,27 @@ def main_demo(tmpdirname, model, device, image_size, server_name, server_port, s
                                         minimum=1, maximum=1, step=1, visible=False)
                 refid = gradio.Slider(label="Scene Graph: Id", value=0, minimum=0, maximum=0, step=1, visible=False)
 
-            run_btn = gradio.Button("Run")
+            with gradio.Row():
+                run_btn = gradio.Button("Run")
+                high_quality_btn = gradio.Button("High Quality Preset")
 
             with gradio.Row():
                 # adjust the confidence threshold
                 min_conf_thr = gradio.Slider(label="min_conf_thr", value=3.0, minimum=1.0, maximum=20, step=0.1)
                 # adjust the camera size in the output pointcloud
                 cam_size = gradio.Slider(label="cam_size", value=0.05, minimum=0.001, maximum=0.1, step=0.001)
+            with gradio.Row():
+                use_gemini_filter = gradio.Checkbox(
+                    value=bool(gemini_api_key),
+                    label="Use Gemini to auto-filter weak images (optional)"
+                )
+                gemini_keep_count = gradio.Slider(
+                    label="Gemini: keep top-N images",
+                    value=12,
+                    minimum=2,
+                    maximum=100,
+                    step=1
+                )
             with gradio.Row():
                 as_pointcloud = gradio.Checkbox(value=False, label="As pointcloud")
                 # two post process implemented
@@ -247,6 +371,7 @@ def main_demo(tmpdirname, model, device, image_size, server_name, server_port, s
 
             outmodel = gradio.Model3D()
             outgallery = gradio.Gallery(label='rgb,depth,confidence', columns=3, height="100%")
+            gemini_available = gradio.State(bool(gemini_api_key))
 
             # events
             scenegraph_type.change(set_scenegraph_options,
@@ -255,10 +380,17 @@ def main_demo(tmpdirname, model, device, image_size, server_name, server_port, s
             inputfiles.change(set_scenegraph_options,
                               inputs=[inputfiles, winsize, refid, scenegraph_type],
                               outputs=[winsize, refid])
+            high_quality_btn.click(
+                fn=apply_high_quality_preset,
+                inputs=[gemini_available],
+                outputs=[schedule, niter, min_conf_thr, use_gemini_filter, gemini_keep_count],
+            )
             run_btn.click(fn=recon_fun,
                           inputs=[inputfiles, schedule, niter, min_conf_thr, as_pointcloud,
                                   mask_sky, clean_depth, transparent_cams, cam_size,
-                                  scenegraph_type, winsize, refid],
+                          scenegraph_type, winsize, refid,
+                          use_gemini_filter, gemini_keep_count,
+                          gradio.State(gemini_api_key), gradio.State(gemini_model)],
                           outputs=[scene, outmodel, outgallery])
             min_conf_thr.release(fn=model_from_scene_fun,
                                  inputs=[scene, min_conf_thr, as_pointcloud, mask_sky,
